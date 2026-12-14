@@ -50,6 +50,19 @@ func TestServiceIdentityAndPairing(t *testing.T) {
 		t.Fatalf("rotate failed: %v", err)
 	}
 
+	inv := pairing.NewInvite("Laptop")
+	invJSON, err := ParseInviteJSON(inv.URI())
+	if err != nil {
+		t.Fatalf("ParseInviteJSON failed: %v", err)
+	}
+	var parsed pairing.Invite
+	if err := json.Unmarshal([]byte(invJSON), &parsed); err != nil || parsed != inv {
+		t.Fatalf("parsed invite mismatch: %+v vs %+v (err=%v)", parsed, inv, err)
+	}
+	if err := s.SetToken(inv.Token); err != nil || s.Token() != inv.Token {
+		t.Fatalf("SetToken failed: %v", err)
+	}
+
 	var st relay.Stats
 	if err := json.Unmarshal([]byte(s.StatsJSON()), &st); err != nil {
 		t.Fatal(err)

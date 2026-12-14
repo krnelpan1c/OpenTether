@@ -247,12 +247,22 @@ func (s *Server) handleConn(ctx context.Context, qc *quic.Conn, trusted bool) {
 
 	ack := proto.HelloAck{Version: proto.Version, ServerName: s.cfg.ServerName, IPv6: s.hasIPv6()}
 	code := quic.ApplicationErrorCode(proto.ErrCodeNone)
+	ownFP := session.CertFingerprint(s.cfg.Identity)
+	wantToken := s.cfg.Token()
 	switch {
 	case hello.Version != proto.Version:
 		ack.Error = fmt.Sprintf("unsupported protocol version %d (phone speaks %d)", hello.Version, proto.Version)
 		code = proto.ErrCodeProtocol
-	case !trusted && !tokenOK(hello.Token, s.cfg.Token()):
-		ack.Error = "pairing code rejected; scan the QR code on the phone again"
+	case !trusted && hello.TokenProof != "":
+		if !proofOK(hello.TokenProof, wantToken, ownFP) {
+			ack.Error = "pairing code rejected; scan the QR code on your computer again"
+			code = proto.ErrCodeUnauthorized
+		} else {
+			ack.OK = true
+			ack.ServerProof = proto.ComputeTokenProof(wantToken, ownFP, "server")
+		}
+	case !trusted && !tokenOK(hello.Token, wantToken):
+		ack.Error = "pairing code rejected; pair your phone and computer again"
 		code = proto.ErrCodeUnauthorized
 	default:
 		ack.OK = true
@@ -294,6 +304,14 @@ func (s *Server) handleConn(ctx context.Context, qc *quic.Conn, trusted bool) {
 
 func tokenOK(got, want string) bool {
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func proofOK(got, wantToken, certFP string) bool {
+	if wantToken == "" || certFP == "" {
+		return false
+	}
+	expected := proto.ComputeTokenProof(wantToken, certFP, "client")
+	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
 func (s *Server) hasIPv6() bool {

@@ -10,7 +10,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-ALL_TARGETS=(windows/amd64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64)
+ALL_TARGETS=(windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64)
 SUPPORTED=" windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 "
 
 if [[ $# -eq 0 ]]; then
@@ -21,7 +21,7 @@ else
   TARGETS=("$@")
 fi
 
-VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
+VERSION="${VERSION:-$(git describe --tags --always 2>/dev/null || echo dev)}"
 # bsdtar (libarchive) reads both zip and 7z; GNU tar reads neither. macOS tar
 # and Windows' System32 tar.exe are bsdtar.
 if command -v bsdtar >/dev/null; then TAR=bsdtar
@@ -60,9 +60,13 @@ for target in "${TARGETS[@]}"; do
   mkdir -p "$OUT"
 
   echo "Building ${target} (${VERSION})..."
-  for cmd in opentether opentether-relay; do
+  for cmd in opentether opentether-ui opentether-relay; do
+    LDFLAGS="-s -w -X main.version=${VERSION}"
+    if [[ "$GOOS" == "windows" && "$cmd" == "opentether-ui" ]]; then
+      LDFLAGS="${LDFLAGS} -H=windowsgui"
+    fi
     GOOS="$GOOS" GOARCH="$GOARCH" CGO_ENABLED=0 go build -trimpath \
-      -ldflags="-s -w -X main.version=${VERSION}" \
+      -ldflags="${LDFLAGS}" \
       -o "${OUT}/${cmd}${EXT}" "./cmd/${cmd}"
   done
 

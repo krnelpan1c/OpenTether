@@ -6,7 +6,7 @@
 #   scripts\build-desktop.ps1 -Targets windows/amd64           # just one
 #   scripts\build-desktop.ps1 -Targets linux/arm64,darwin/arm64
 param(
-    [string[]]$Targets = @('windows/amd64', 'linux/amd64', 'linux/arm64', 'darwin/amd64', 'darwin/arm64')
+    [string[]]$Targets = @('windows/amd64', 'windows/arm64', 'linux/amd64', 'linux/arm64', 'darwin/amd64', 'darwin/arm64')
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -48,8 +48,12 @@ try {
 
         Write-Host "Building $target ($version)..."
         $env:GOOS = $os; $env:GOARCH = $arch; $env:CGO_ENABLED = '0'
-        foreach ($cmd in 'opentether', 'opentether-relay') {
-            Invoke-Native $go @('build', '-trimpath', "-ldflags=-s -w -X main.version=$version", '-o', "$out\$cmd$ext", ".\cmd\$cmd")
+        foreach ($cmd in 'opentether', 'opentether-ui', 'opentether-relay') {
+            $ldflags = "-s -w -X main.version=$version"
+            if ($os -eq 'windows' -and $cmd -eq 'opentether-ui') {
+                $ldflags = "$ldflags -H=windowsgui"
+            }
+            Invoke-Native $go @('build', '-trimpath', "-ldflags=$ldflags", '-o', "$out\$cmd$ext", ".\cmd\$cmd")
         }
 
         if ($os -eq 'windows') {

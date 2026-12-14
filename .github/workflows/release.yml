@@ -1,0 +1,305 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version label for a dry-run build (does not publish a GitHub Release)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    name: Build Android host (arm64)
+    runs-on: ubuntu-latest
+    outputs:
+      signed_with: ${{ steps.signing.outputs.signed_with }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="$(git describe --tags --always 2>/dev/null || echo dev)"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Prepare Android SDK and NDK
+        run: |
+          SDKMANAGER=""
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          elif [[ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -1 || true)"
+          fi
+
+          if [[ -n "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+          if [[ -z "${ANDROID_NDK_HOME:-}" || ! -d "${ANDROID_NDK_HOME}" ]]; then
+            if [[ -n "${ANDROID_NDK_LATEST_HOME:-}" && -d "${ANDROID_NDK_LATEST_HOME}" ]]; then
+              ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
+            elif [[ -d "${ANDROID_HOME}/ndk" ]]; then
+              ANDROID_NDK_HOME="$(ls -d "${ANDROID_HOME}"/ndk/* | sort -V | tail -1)"
+            fi
+          fi
+          if [[ -z "${ANDROID_NDK_HOME:-}" || ! -d "${ANDROID_NDK_HOME}" ]]; then
+            echo "::error::Android NDK not found under ANDROID_HOME=${ANDROID_HOME}"
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME}" >> "$GITHUB_ENV"
+          echo "Using ANDROID_HOME=${ANDROID_HOME}"
+          echo "Using ANDROID_NDK_HOME=${ANDROID_NDK_HOME}"
+
+      - name: Build Go relay core (android/arm64)
+        run: bash scripts/build-android-core.sh android/arm64
+
+      - name: Configure APK signing
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set_count=0
+          [[ -n "${KEYSTORE_B64}" ]] && set_count=$((set_count + 1))
+          [[ -n "${KEYSTORE_PASS}" ]] && set_count=$((set_count + 1))
+          [[ -n "${KEY_ALIAS}" ]] && set_count=$((set_count + 1))
+          [[ -n "${KEY_PASS}" ]] && set_count=$((set_count + 1))
+
+          if [[ "$set_count" -eq 4 ]]; then
+            printf '%s' "${KEYSTORE_B64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
+            echo "signed_with=release" >> "$GITHUB_OUTPUT"
+          elif [[ "$set_count" -eq 0 ]]; then
+            echo "::warning::Android release signing secrets are not configured; falling back to debug signing."
+            echo "signed_with=debug" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Incomplete Android signing secrets. Configure all four (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) or none."
+            exit 1
+          fi
+
+      - name: Build Android release APK (arm64-v8a)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
+            -PabiFilters=arm64-v8a \
+            -PversionName="${{ steps.meta.outputs.version }}" \
+            --no-daemon
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
+
+      - name: Verify and package APK
+        run: |
+          mkdir -p release
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="release/opentether-${{ steps.meta.outputs.tag }}-android-arm64.apk"
+          cp "${APK_SRC}" "${APK_OUT}"
+
+          unzip -l "${APK_OUT}" | grep 'lib/arm64-v8a/libgojni.so'
+          if unzip -l "${APK_OUT}" | grep -E 'lib/(armeabi-v7a|x86|x86_64)/'; then
+            echo "::error::Unexpected non-arm64 native libraries found in APK"
+            exit 1
+          fi
+
+          APKSIGNER="$(ls -d "${ANDROID_HOME}"/build-tools/*/apksigner | sort -V | tail -1)"
+          "${APKSIGNER}" verify --print-certs "${APK_OUT}"
+
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64
+          path: release/*.apk
+          if-no-files-found: error
+
+  build-clients:
+    name: Build client (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+            archive: zip
+          - goos: windows
+            goarch: arm64
+            archive: zip
+          - goos: linux
+            goarch: amd64
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
+            archive: tar.gz
+          - goos: darwin
+            goarch: amd64
+            archive: tar.gz
+          - goos: darwin
+            goarch: arm64
+            archive: tar.gz
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="$(git describe --tags --always 2>/dev/null || echo dev)"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install bsdtar for Windows DLL archives
+        if: matrix.goos == 'windows'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools
+
+      - name: Build desktop client
+        env:
+          VERSION: ${{ steps.meta.outputs.tag }}
+        run: bash scripts/build-desktop.sh "${{ matrix.goos }}/${{ matrix.goarch }}"
+
+      - name: Package client archive
+        run: |
+          GOOS="${{ matrix.goos }}"
+          GOARCH="${{ matrix.goarch }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          SRC="dist/${GOOS}-${GOARCH}"
+          NAME="opentether-${TAG}-${GOOS}-${GOARCH}"
+          STAGE="stage/${NAME}"
+
+          mkdir -p "${STAGE}" release
+          if [[ "${GOOS}" == "windows" ]]; then
+            cp "${SRC}/opentether.exe" "${STAGE}/"
+            cp "${SRC}/opentether-ui.exe" "${STAGE}/"
+            cp "${SRC}/wintun.dll" "${STAGE}/"
+            if [[ -f "${SRC}/libusb-1.0.dll" ]]; then
+              cp "${SRC}/libusb-1.0.dll" "${STAGE}/"
+            fi
+          else
+            cp "${SRC}/opentether" "${STAGE}/"
+            cp "${SRC}/opentether-ui" "${STAGE}/"
+            chmod +x "${STAGE}/opentether" "${STAGE}/opentether-ui"
+          fi
+          cp LICENSE "${STAGE}/"
+
+          if [[ "${{ matrix.archive }}" == "zip" ]]; then
+            (cd stage && zip -r "../release/${NAME}.zip" "${NAME}")
+          else
+            tar -czf "release/${NAME}.tar.gz" -C stage "${NAME}"
+          fi
+
+      - name: Upload client artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-android, build-clients]
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          rm -f SHA256SUMS.txt
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt ./SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          SIGNED_WITH: ${{ needs.build-android.outputs.signed_with }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            ARGS=(release create "${TAG}" release-assets/* --title "${TAG}" --generate-notes)
+            if [[ "${TAG}" == *-* ]]; then
+              ARGS+=(--prerelease)
+            fi
+            if [[ "${SIGNED_WITH}" == "debug" ]]; then
+              ARGS+=(--notes "> **Note:** The Android APK in this release is signed with a debug key because release signing secrets are not yet configured in GitHub Actions.")
+            fi
+            gh "${ARGS[@]}"
+          fi

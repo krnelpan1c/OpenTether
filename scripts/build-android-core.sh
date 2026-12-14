@@ -15,9 +15,11 @@ fi
 go install golang.org/x/mobile/cmd/gomobile@latest golang.org/x/mobile/cmd/gobind@latest
 export PATH="$(go env GOPATH)/bin:$PATH"
 
+TARGET="${1:-${GOMOBILE_TARGET:-android/arm64,android/arm,android/amd64}}"
+
 mkdir -p android/app/libs
 gomobile bind \
-  -target=android/arm64,android/arm,android/amd64 \
+  -target="$TARGET" \
   -androidapi 29 \
   -javapkg org.opentether.core \
   -ldflags="-s -w" \

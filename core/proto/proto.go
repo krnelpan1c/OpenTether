@@ -17,12 +17,16 @@
 package proto
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
+	"strings"
 )
 
 const (
@@ -91,16 +95,31 @@ func (e ResultError) Error() string {
 type Hello struct {
 	Version    int    `json:"version"`
 	Token      string `json:"token,omitempty"`
+	TokenProof string `json:"tokenProof,omitempty"`
 	ClientName string `json:"client"`
 }
 
 // HelloAck is the server's answer to Hello.
 type HelloAck struct {
-	OK         bool   `json:"ok"`
-	Error      string `json:"error,omitempty"`
-	Version    int    `json:"version"`
-	ServerName string `json:"server"`
-	IPv6       bool   `json:"ipv6"`
+	OK          bool   `json:"ok"`
+	Error       string `json:"error,omitempty"`
+	Version     int    `json:"version"`
+	ServerName  string `json:"server"`
+	IPv6        bool   `json:"ipv6"`
+	ServerProof string `json:"serverProof,omitempty"`
+}
+
+// ComputeTokenProof computes a certificate-bound HMAC-SHA256 proof keyed by
+// token so first-time desktop QR pairing mutually authenticates both peers
+// without transmitting the raw token to an unpinned certificate.
+// role must be "client" or "server".
+func ComputeTokenProof(token, certFP, role string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte("opentether-"))
+	mac.Write([]byte(role))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(strings.ToLower(strings.TrimSpace(certFP))))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // WriteJSON writes v as a single length-prefixed JSON record.

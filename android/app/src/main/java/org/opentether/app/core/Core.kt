@@ -4,9 +4,19 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import org.json.JSONObject
 import org.opentether.app.service.AndroidPlatform
 import org.opentether.core.mobile.Mobile
 import org.opentether.core.mobile.Service
+
+/** Parsed desktop-generated Wi-Fi Direct pairing QR invite. */
+data class ScannedInvite(
+    val ssid: String,
+    val passphrase: String,
+    val token: String,
+    val port: Int,
+    val clientName: String,
+)
 
 /**
  * Process-wide handle on the Go relay core. The identity and pairing token
@@ -39,6 +49,25 @@ object Core {
         val token = relay.rotateToken()
         TetherController.update { it.copy(pairingCode = token) }
         return token
+    }
+
+    /** Adopts the pairing token from a scanned desktop QR invite. */
+    fun applyScannedToken(token: String) {
+        relay.setToken(token)
+        TetherController.update { it.copy(pairingCode = token) }
+    }
+
+    /** Parses and validates a desktop-generated opentether://invite QR URI. */
+    fun parseInvite(uri: String): Result<ScannedInvite> = runCatching {
+        val raw = Mobile.parseInviteJSON(uri)
+        val o = JSONObject(raw)
+        ScannedInvite(
+            ssid = o.getString("ssid"),
+            passphrase = o.getString("passphrase"),
+            token = o.getString("token"),
+            port = o.optInt("port", WIFI_PORT),
+            clientName = o.optString("clientName", ""),
+        )
     }
 
     const val TAG = "OpenTether"

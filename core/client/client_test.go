@@ -235,6 +235,19 @@ func TestWifiRequiresTokenAndPin(t *testing.T) {
 		t.Fatalf("valid pairing rejected: %v", err)
 	}
 	c.Close()
+
+	// Desktop-generated QR invite mode: empty Pin uses mutual cert-bound HMAC proof.
+	if _, err := dial(client.Options{Token: "wrong"}); err == nil {
+		t.Fatal("wrong invite token was accepted")
+	}
+	c2, err := dial(client.Options{Token: "secret-token"})
+	if err != nil {
+		t.Fatalf("valid invite proof rejected: %v", err)
+	}
+	if c2.Fingerprint() != fp {
+		t.Fatalf("invite handshake fingerprint %s, want %s", c2.Fingerprint(), fp)
+	}
+	c2.Close()
 }
 
 func freePort(t *testing.T) uint16 {

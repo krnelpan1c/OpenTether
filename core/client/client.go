@@ -5,6 +5,7 @@ package client
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -85,7 +86,18 @@ func (c *Client) hello(ctx context.Context, opts Options) error {
 	if _, err := control.Write([]byte{proto.StreamControl}); err != nil {
 		return err
 	}
-	hello := proto.Hello{Version: proto.Version, Token: opts.Token, ClientName: opts.ClientName}
+	hello := proto.Hello{Version: proto.Version, ClientName: opts.ClientName}
+	requireServerProof := false
+	if opts.Token != "" {
+		if opts.Pin == "" {
+			// Invite pairing: bind auth to the peer's TLS cert without
+			// sending the raw token to an unpinned server.
+			hello.TokenProof = proto.ComputeTokenProof(opts.Token, c.fp, "client")
+			requireServerProof = true
+		} else {
+			hello.Token = opts.Token
+		}
+	}
 	if err := proto.WriteJSON(control, hello); err != nil {
 		return err
 	}
@@ -96,6 +108,12 @@ func (c *Client) hello(ctx context.Context, opts Options) error {
 	_ = control.SetReadDeadline(time.Time{})
 	if !c.info.OK {
 		return fmt.Errorf("phone refused the connection: %s", c.info.Error)
+	}
+	if requireServerProof {
+		wantProof := proto.ComputeTokenProof(opts.Token, c.fp, "server")
+		if subtle.ConstantTimeCompare([]byte(c.info.ServerProof), []byte(wantProof)) != 1 {
+			return errors.New("phone failed pairing proof verification; try scanning the QR code again")
+		}
 	}
 	go func() {
 		// The phone closes the control stream to end the session.

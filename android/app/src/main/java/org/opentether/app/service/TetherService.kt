@@ -76,6 +76,16 @@ class TetherService : LifecycleService() {
             }
             ACTION_STOP_USB -> stopUsb()
             ACTION_START_WIFI -> startWifi()
+            ACTION_PAIR_WIFI -> {
+                val ssid = intent.getStringExtra(EXTRA_SSID).orEmpty()
+                val pass = intent.getStringExtra(EXTRA_PASSPHRASE).orEmpty()
+                val token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
+                val port = intent.getIntExtra(EXTRA_PORT, Core.WIFI_PORT)
+                val clientName = intent.getStringExtra(EXTRA_CLIENT_NAME).orEmpty()
+                if (ssid.isNotBlank() && pass.isNotBlank() && token.isNotBlank()) {
+                    pairWifi(ssid, pass, token, port, clientName)
+                }
+            }
             ACTION_STOP_WIFI -> stopWifi()
             ACTION_SET_UPSTREAM -> {
                 val mode = runCatching { Upstream.valueOf(intent.getStringExtra(EXTRA_UPSTREAM)!!) }
@@ -224,21 +234,36 @@ class TetherService : LifecycleService() {
         }
     }
 
-    private fun startWifi() {
+    private fun pairWifi(ssid: String, passphrase: String, token: String, port: Int, clientName: String) {
+        try {
+            Core.applyScannedToken(token)
+            prefs.setWifiCredentials(ssid, passphrase)
+            val target = clientName.ifBlank { "computer" }
+            TetherController.log(LogLevel.Info, "Scanned QR invite from $target; starting Wi-Fi Direct ($ssid)")
+        } catch (e: Exception) {
+            TetherController.update { it.copy(wifi = ModeState(ModeStatus.Error, e.message)) }
+            TetherController.log(LogLevel.Error, "QR pairing failed: ${e.message}")
+            return
+        }
+        stopWifi()
+        startWifi(port)
+    }
+
+    private fun startWifi(port: Int = Core.WIFI_PORT) {
         if (wifiJob?.isActive == true) return
         enterForeground()
         TetherController.update { it.copy(wifi = ModeState(ModeStatus.Starting)) }
         wifiJob = lifecycleScope.launch {
             try {
                 val group = wifiHost.start(prefs.wifiNetworkName, prefs.wifiPassphrase)
-                Core.relay.startWifi(group.address, Core.WIFI_PORT)
+                Core.relay.startWifi(group.address, port)
                 val uri = Core.relay.pairingURI(
-                    Core.deviceName, group.address, Core.WIFI_PORT, group.ssid, group.passphrase,
+                    Core.deviceName, group.address, port, group.ssid, group.passphrase,
                 )
                 TetherController.update {
                     it.copy(
                         wifi = ModeState(ModeStatus.On),
-                        wifiGroup = WifiGroup(group.ssid, group.passphrase, group.address, Core.WIFI_PORT, uri),
+                        wifiGroup = WifiGroup(group.ssid, group.passphrase, group.address, port, uri),
                     )
                 }
                 TetherController.log(LogLevel.Info, "Wi-Fi Direct group ${group.ssid} is up at ${group.address}")
@@ -368,6 +393,7 @@ class TetherService : LifecycleService() {
         const val ACTION_START_USB = "org.opentether.action.START_USB"
         const val ACTION_STOP_USB = "org.opentether.action.STOP_USB"
         const val ACTION_START_WIFI = "org.opentether.action.START_WIFI"
+        const val ACTION_PAIR_WIFI = "org.opentether.action.PAIR_WIFI"
         const val ACTION_STOP_WIFI = "org.opentether.action.STOP_WIFI"
         const val ACTION_SET_UPSTREAM = "org.opentether.action.SET_UPSTREAM"
         const val ACTION_STOP_ALL = "org.opentether.action.STOP_ALL"
@@ -375,14 +401,19 @@ class TetherService : LifecycleService() {
         const val ACTION_SET_PROXY = "org.opentether.action.SET_PROXY"
         const val EXTRA_UPSTREAM = "upstream"
         const val EXTRA_ENABLED = "enabled"
+        const val EXTRA_SSID = "ssid"
+        const val EXTRA_PASSPHRASE = "passphrase"
+        const val EXTRA_TOKEN = "token"
+        const val EXTRA_PORT = "port"
+        const val EXTRA_CLIENT_NAME = "client_name"
 
         // Must match AccessoryManufacturer in desktop/usb/aoa.go.
         private const val ACCESSORY_MANUFACTURER = "OpenTether"
         private const val ACTION_USB_PERMISSION = "org.opentether.action.USB_PERMISSION"
 
         /** Starting a mode needs a foreground-service start. */
-        fun start(context: Context, action: String) {
-            ContextCompat.startForegroundService(context, Intent(context, TetherService::class.java).setAction(action))
+        fun start(context: Context, action: String, configure: Intent.() -> Unit = {}) {
+            ContextCompat.startForegroundService(context, Intent(context, TetherService::class.java).setAction(action).apply(configure))
         }
 
         /** Commands that don't start sharing; ignored when the service isn't running. */

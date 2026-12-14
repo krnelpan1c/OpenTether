@@ -38,18 +38,27 @@ func Joined(prefix netip.Prefix) bool {
 // was in use before (best effort).
 func Join(ctx context.Context, ssid, passphrase string, prefix netip.Prefix) (restore func(), err error) {
 	previous := currentNetwork()
-	if err := connect(ctx, ssid, passphrase); err != nil {
-		return func() {}, err
-	}
 	restore = func() {
 		if previous != "" && previous != ssid {
 			reconnect(previous)
 		}
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	if err := connect(ctx, ssid, passphrase); err != nil {
+		return func() {}, err
+	}
+
+	deadline := time.Now().Add(25 * time.Second)
+	nextRetry := time.Now().Add(7 * time.Second)
 	for !Joined(prefix) {
-		if time.Now().After(deadline) {
-			return restore, errors.New("joined the network but got no address from the phone")
+		now := time.Now()
+		if now.After(deadline) {
+			return restore, errors.New("could not join the phone's Wi-Fi Direct network in time (make sure Wi-Fi Direct is on in OpenTether on the phone)")
+		}
+		// If the phone's group appeared just after our first scan, re-scan and
+		// issue connect again rather than sitting idle until timeout.
+		if now.After(nextRetry) {
+			_ = connect(ctx, ssid, passphrase)
+			nextRetry = time.Now().Add(7 * time.Second)
 		}
 		select {
 		case <-ctx.Done():

@@ -12,8 +12,35 @@ android {
         // Android 10: WifiP2pConfig.Builder and DnsResolver.
         minSdk = 29
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.0"
+        versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 5
+        versionName = providers.gradleProperty("versionName").orNull?.takeIf { it.isNotBlank() } ?: "0.3.0"
+
+        val abiFiltersProp = providers.gradleProperty("abiFilters").orNull
+        if (!abiFiltersProp.isNullOrBlank()) {
+            ndk {
+                abiFilters += abiFiltersProp.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            }
+        }
+    }
+
+    val keystorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+    val keystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+    val keyAliasProp = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+    val keyPasswordProp = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+    val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasProp.isNullOrBlank() &&
+        !keyPasswordProp.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasProp
+                keyPassword = keyPasswordProp
+            }
+        }
     }
 
     buildTypes {
@@ -21,6 +48,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -68,4 +100,8 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     implementation(libs.zxing.core)
+    implementation(libs.camerax.core)
+    implementation(libs.camerax.camera2)
+    implementation(libs.camerax.lifecycle)
+    implementation(libs.camerax.view)
 }

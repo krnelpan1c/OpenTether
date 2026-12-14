@@ -13,12 +13,20 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.WifiTethering
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +41,7 @@ import org.opentether.app.R
 import org.opentether.app.core.ModeState
 import org.opentether.app.core.ModeStatus
 import org.opentether.app.core.Prefs
+import org.opentether.app.core.ScannedInvite
 import org.opentether.app.core.TetherController
 import org.opentether.app.core.TetherState
 import org.opentether.app.core.Upstream
@@ -48,18 +57,53 @@ fun ShareScreen(state: TetherState, contentPadding: PaddingValues) {
     var upstreamMode by rememberSaveable { mutableStateOf(prefs.upstream) }
     var proxyEnabled by rememberSaveable { mutableStateOf(prefs.proxyEnabled) }
     var pendingAction by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingInvite by remember { mutableStateOf<ScannedInvite?>(null) }
+    var showScanner by rememberSaveable { mutableStateOf(false) }
     val permissionNeeded = stringResource(R.string.wifi_permission_needed)
+    val cameraPermissionNeeded = stringResource(R.string.qr_camera_permission_needed)
+
+    fun startPair(invite: ScannedInvite) {
+        TetherService.start(context, TetherService.ACTION_PAIR_WIFI) {
+            putExtra(TetherService.EXTRA_SSID, invite.ssid)
+            putExtra(TetherService.EXTRA_PASSPHRASE, invite.passphrase)
+            putExtra(TetherService.EXTRA_TOKEN, invite.token)
+            putExtra(TetherService.EXTRA_PORT, invite.port)
+            putExtra(TetherService.EXTRA_CLIENT_NAME, invite.clientName)
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            showScanner = true
+        } else {
+            TetherController.update { it.copy(wifi = ModeState(ModeStatus.Error, cameraPermissionNeeded)) }
+        }
+    }
+
+    fun openQrScanner() {
+        if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            showScanner = true
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
         val action = pendingAction ?: return@rememberLauncherForActivityResult
         pendingAction = null
+        val invite = pendingInvite
+        pendingInvite = null
         // Notifications are optional; Wi-Fi Direct cannot start without its permission.
-        val wifiDenied = action == TetherService.ACTION_START_WIFI &&
+        val wifiDenied = (action == TetherService.ACTION_START_WIFI || action == TetherService.ACTION_PAIR_WIFI) &&
             wifiPermissions().any { granted[it] == false }
         if (wifiDenied) {
             TetherController.update { it.copy(wifi = ModeState(ModeStatus.Error, permissionNeeded)) }
+        } else if (action == TetherService.ACTION_PAIR_WIFI && invite != null) {
+            startPair(invite)
         } else {
             TetherService.start(context, action)
         }
@@ -75,6 +119,25 @@ fun ShareScreen(state: TetherState, contentPadding: PaddingValues) {
             pendingAction = action
             permissionLauncher.launch(missing.toTypedArray())
         }
+    }
+
+    if (showScanner) {
+        QrScannerDialog(
+            onScanned = { invite ->
+                showScanner = false
+                val missing = requiredPermissions(TetherService.ACTION_PAIR_WIFI).filter {
+                    context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isEmpty()) {
+                    startPair(invite)
+                } else {
+                    pendingInvite = invite
+                    pendingAction = TetherService.ACTION_PAIR_WIFI
+                    permissionLauncher.launch(missing.toTypedArray())
+                }
+            },
+            onDismiss = { showScanner = false },
+        )
     }
 
     LazyColumn(
@@ -109,6 +172,19 @@ fun ShareScreen(state: TetherState, contentPadding: PaddingValues) {
             )
         }
 
+        if (state.wifi.status == ModeStatus.Off) {
+            item("scan-qr-shortcut") {
+                OutlinedButton(
+                    onClick = { openQrScanner() },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                    Text(stringResource(R.string.wifi_scan_qr), modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+        }
+
         item("usb") {
             AnimatedVisibility(
                 visible = state.usb.status != ModeStatus.Off,
@@ -129,6 +205,7 @@ fun ShareScreen(state: TetherState, contentPadding: PaddingValues) {
                     group = state.wifiGroup,
                     proxyEnabled = proxyEnabled,
                     proxyRunning = state.proxyRunning,
+                    onScanQr = { openQrScanner() },
                     onProxyChange = { enabled ->
                         proxyEnabled = enabled
                         prefs.proxyEnabled = enabled
@@ -168,7 +245,9 @@ fun ShareScreen(state: TetherState, contentPadding: PaddingValues) {
 
 private fun requiredPermissions(action: String): List<String> = buildList {
     if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-    if (action == TetherService.ACTION_START_WIFI) addAll(wifiPermissions())
+    if (action == TetherService.ACTION_START_WIFI || action == TetherService.ACTION_PAIR_WIFI) {
+        addAll(wifiPermissions())
+    }
 }
 
 /** Android 13+ has a dedicated permission; older versions gate Wi-Fi Direct behind location. */

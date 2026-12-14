@@ -19,10 +19,17 @@ import (
 	"github.com/krnelpan1c/OpenTether/core/proto"
 	"github.com/krnelpan1c/OpenTether/core/session"
 	"github.com/krnelpan1c/OpenTether/desktop/adb"
-	"github.com/krnelpan1c/OpenTether/desktop/config"
 	"github.com/krnelpan1c/OpenTether/desktop/osnet"
 	"github.com/krnelpan1c/OpenTether/desktop/wifijoin"
 )
+
+// PinStore persists pinned phone certificates and Wi-Fi pairings.
+// *config.Store implements PinStore.
+type PinStore interface {
+	Pin(key string) string
+	SetPin(key, fp string) error
+	SetWifi(p pairing.Pairing) error
+}
 
 // Link selects how the desktop reaches the phone.
 type Link interface {
@@ -40,16 +47,19 @@ type Link interface {
 
 // Status is reported whenever the connection state changes.
 type Status struct {
-	Connected bool
-	Phone     string
-	IPv6      bool
-	Err       error
+	Connected   bool
+	Phone       string
+	IPv6        bool
+	Adapter     string
+	Fingerprint string
+	Pairing     *pairing.Pairing
+	Err         error
 }
 
 // Options configures Run.
 type Options struct {
 	Link       Link
-	Store      *config.Store
+	Store      PinStore
 	ClientName string
 	Logger     *slog.Logger
 	OnStatus   func(Status)
@@ -77,6 +87,7 @@ func Run(ctx context.Context, opts Options) error {
 	defer adapter.Close()
 	log.Info("virtual adapter ready", "interface", adapter.InterfaceName(),
 		"address", settings.Addr4, "dns", settings.DNS4)
+	opts.OnStatus(Status{Adapter: adapter.InterfaceName()})
 
 	st, err := netstack.New(netstack.Config{
 		Device: adapter,
@@ -133,7 +144,19 @@ func Run(ctx context.Context, opts Options) error {
 		}
 		backoff = time.Second
 		st.SetUpstream(upstream{c})
-		opts.OnStatus(Status{Connected: true, Phone: c.Info().ServerName, IPv6: c.Info().IPv6})
+		var paired *pairing.Pairing
+		if wl, ok := opts.Link.(*WifiLink); ok && wl.Pairing.Fingerprint != "" {
+			cp := wl.Pairing
+			paired = &cp
+		}
+		opts.OnStatus(Status{
+			Connected:   true,
+			Phone:       c.Info().ServerName,
+			IPv6:        c.Info().IPv6,
+			Adapter:     adapter.InterfaceName(),
+			Fingerprint: session.ShortFingerprint(c.Fingerprint()),
+			Pairing:     paired,
+		})
 
 		select {
 		case <-ctx.Done():
@@ -182,11 +205,23 @@ func connect(ctx context.Context, opts Options, st *netstack.Stack, log *slog.Lo
 		}
 		return nil, err
 	}
-	if pin == "" && key != "" && opts.Store != nil {
-		if err := opts.Store.SetPin(key, c.Fingerprint()); err != nil {
-			log.Warn("could not save phone fingerprint", "err", err)
+	if pin == "" && opts.Store != nil {
+		if wl, ok := link.(*WifiLink); ok {
+			wl.Pairing.Fingerprint = c.Fingerprint()
+			if c.Info().ServerName != "" {
+				wl.Pairing.Name = c.Info().ServerName
+			}
+			if err := opts.Store.SetWifi(wl.Pairing); err != nil {
+				log.Warn("could not save Wi-Fi pairing", "err", err)
+			}
+			log.Info("paired with phone over Wi-Fi Direct", "phone", wl.Pairing.Name,
+				"fingerprint", session.ShortFingerprint(c.Fingerprint()))
+		} else if key != "" {
+			if err := opts.Store.SetPin(key, c.Fingerprint()); err != nil {
+				log.Warn("could not save phone fingerprint", "err", err)
+			}
+			log.Info("paired with phone", "fingerprint", session.ShortFingerprint(c.Fingerprint()))
 		}
-		log.Info("paired with phone", "fingerprint", session.ShortFingerprint(c.Fingerprint()))
 	}
 	return c, nil
 }
@@ -289,7 +324,12 @@ type WifiLink struct {
 	restore  func()
 }
 
-func (l *WifiLink) Key() string   { return "wifi:" + l.Pairing.Fingerprint }
+func (l *WifiLink) Key() string {
+	if l.Pairing.Fingerprint == "" {
+		return ""
+	}
+	return "wifi:" + l.Pairing.Fingerprint
+}
 func (l *WifiLink) Token() string { return l.Pairing.Token }
 func (l *WifiLink) Pin() string   { return l.Pairing.Fingerprint }
 
@@ -327,8 +367,15 @@ func (l *WifiLink) ensureJoined(ctx context.Context, raddr *net.UDPAddr) error {
 		return nil
 	}
 	prefix := netip.PrefixFrom(host.Unmap(), 24).Masked()
-	if wifijoin.Joined(prefix) || time.Since(l.lastJoin) < 20*time.Second {
+	if wifijoin.Joined(prefix) {
 		return nil
+	}
+	retryWait := 15 * time.Second
+	if l.Pairing.Fingerprint == "" {
+		retryWait = 4 * time.Second
+	}
+	if time.Since(l.lastJoin) < retryWait {
+		return fmt.Errorf("waiting for phone's Wi-Fi Direct network %q", l.Pairing.SSID)
 	}
 	l.lastJoin = time.Now()
 	if l.Log != nil {

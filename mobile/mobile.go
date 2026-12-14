@@ -255,14 +255,41 @@ func (s *Service) Token() string {
 // previously paired computers must pair again.
 func (s *Service) RotateToken() (string, error) {
 	tok := newToken()
-	if err := os.WriteFile(filepath.Join(s.dataDir, "token"), []byte(tok), 0o600); err != nil {
+	if err := s.SetToken(tok); err != nil {
 		return "", err
 	}
+	return tok, nil
+}
+
+// SetToken replaces the pairing token (e.g. after scanning a desktop QR
+// invite), persists it, and disconnects existing sessions.
+func (s *Service) SetToken(token string) error {
+	token = strings.TrimSpace(token)
+	if len(token) < 8 {
+		return errors.New("pairing token is too short")
+	}
+	if err := os.WriteFile(filepath.Join(s.dataDir, "token"), []byte(token), 0o600); err != nil {
+		return err
+	}
 	s.mu.Lock()
-	s.token = tok
+	s.token = token
 	s.mu.Unlock()
 	s.srv.CloseSessions()
-	return tok, nil
+	return nil
+}
+
+// ParseInviteJSON parses a desktop-generated opentether://invite QR URI and
+// returns its JSON representation for the Android app.
+func ParseInviteJSON(uri string) (string, error) {
+	inv, err := pairing.ParseInvite(uri)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(inv)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 // PairingURI returns the opentether://pair link for a Wi-Fi Direct group.

@@ -74,6 +74,17 @@ func (s *Store) Pin(key string) string {
 	return s.data.Pins[key]
 }
 
+// Pins returns a shallow copy of all stored certificate pins.
+func (s *Store) Pins() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.data.Pins))
+	for k, v := range s.data.Pins {
+		out[k] = v
+	}
+	return out
+}
+
 // SetPin records the fingerprint for key.
 func (s *Store) SetPin(key, fp string) error {
 	s.mu.Lock()

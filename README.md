@@ -38,8 +38,9 @@ Unlike proxy-based tools, the desktop client creates a **virtual network adapter
 | `core/netstack` | Desktop userspace network stack (TUN ↔ client) |
 | `core/pairing` | `opentether://pair` links shown as QR codes |
 | `mobile` | gomobile API the Android app calls |
-| `desktop/` | adb transport, OS network configuration (Windows/Linux/macOS), config store, runner |
-| `cmd/opentether` | Desktop CLI |
+| `desktop/` | adb transport, OS network configuration (Windows/Linux/macOS), config store, runner, elevated worker IPC, native tray, local web UI |
+| `cmd/opentether` | Desktop CLI (and elevated tunnel worker) |
+| `cmd/opentether-ui` | Lightweight desktop UI & system tray (Windows/Linux/macOS) |
 | `cmd/opentether-relay` | Phone relay running on a PC, for development |
 | `android/` | Kotlin + Jetpack Compose app (Material 3 Expressive) |
 
@@ -62,13 +63,17 @@ scripts/build-desktop.sh linux arm64   # one target (PowerShell: -Targets linux/
 
 ## Using it
 
+**Desktop UI (recommended)**
+
+Launch `opentether-ui` (`opentether-ui.exe` on Windows, or `opentether ui` from a terminal). It runs unprivileged in your system tray (with **Manage Connection** and **Quit OpenTether**) and opens a compact desktop window; it only prompts for administrator access when you click **Connect**.
+
 **USB**
 
 USB uses adb, so **USB debugging must be on**.
 
 1. On the phone, turn on USB debugging (Settings → Developer options), open OpenTether and turn on **USB**.
 2. Connect the phone with a cable.
-3. On the computer, from an Administrator terminal (or with `sudo`), run `opentether usb`. Accept the USB debugging prompt on the phone if it appears.
+3. In **OpenTether Desktop UI**, choose **USB** and click **Connect** — or from an Administrator terminal (`sudo` on Linux/macOS), run `opentether usb`. Accept the USB debugging prompt on the phone if it appears.
 
 `opentether devices` lists the phones adb can see.
 
@@ -76,10 +81,11 @@ USB uses adb, so **USB debugging must be on**.
 
 **Wi-Fi Direct**
 
-1. On the phone, turn on **Wi-Fi Direct**. A network name, password and QR code appear.
-2. Copy the pairing command from the phone and run it on the computer: `opentether wifi --pair "opentether://pair?..."`. The computer joins the phone's network by itself and switches back to your previous Wi-Fi when you stop. Pass `--no-join` to join manually. After the first time, `opentether wifi` is enough.
+1. On the computer, open **OpenTether Desktop UI** and switch to **Wi-Fi Direct** (or run `opentether wifi --qr` in a terminal). A pairing QR code appears on the computer.
+2. On the phone, open OpenTether and tap **Scan computer QR** to scan the desktop's QR code.
+3. Click **Wait for phone & connect** (or start waiting before scanning). The computer joins the phone's Wi-Fi Direct network, verifies and pins the phone's certificate via mutual HMAC proof, and switches back to your previous Wi-Fi when you stop. After the first time, clicking **Connect** (or running `opentether wifi`) reconnects automatically.
 
-Add `--stats` to see live throughput. `opentether forget` clears paired phones.
+Manual/CLI fallback: `opentether wifi --pair "opentether://pair?..."` still works with the link in the Android app's *Manual / CLI pairing* section. Pass `--no-join` to join manually. Add `--stats` to see live throughput. `opentether forget` clears paired phones.
 
 **Devices without the client (proxy mode)**: phones, tablets, consoles and TVs can't run the desktop client.
 

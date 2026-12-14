@@ -55,7 +55,15 @@ import org.opentether.app.ui.components.ConnectedToggleGroup
 import org.opentether.app.ui.components.CopyRow
 import org.opentether.app.ui.components.ExpressiveCard
 import org.opentether.app.ui.components.IconLabel
-import org.opentether.app.ui.components.QrCode
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import org.opentether.app.ui.components.ToggleOption
 import org.opentether.app.ui.components.copyToClipboard
 import org.opentether.app.util.formatBytes
@@ -107,10 +115,12 @@ fun WifiCard(
     group: WifiGroup?,
     proxyEnabled: Boolean,
     proxyRunning: Boolean,
+    onScanQr: () -> Unit,
     onProxyChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
 ) {
     val context = LocalContext.current
+    var showManual by rememberSaveable { mutableStateOf(false) }
     ExpressiveCard {
         IconLabel(Icons.Rounded.WifiTethering, stringResource(R.string.wifi_title))
         when {
@@ -123,31 +133,57 @@ fun WifiCard(
                 Text(stringResource(R.string.wifi_starting), style = MaterialTheme.typography.bodyLarge)
             }
             else -> {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    QrCode(group.pairingUri, size = 200.dp)
-                }
-                CopyRow(stringResource(R.string.wifi_network), group.ssid)
-                CopyRow(stringResource(R.string.wifi_password), group.passphrase, monospace = true)
                 Text(
-                    stringResource(R.string.wifi_instructions),
+                    stringResource(R.string.wifi_scan_instructions),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                val command = "opentether wifi --pair \"${group.pairingUri}\""
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { copyToClipboard(context, "Pairing command", command) },
-                        shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.wifi_copy_command), textAlign = TextAlign.Center)
-                    }
-                    OutlinedButton(
-                        onClick = { shareText(context, command) },
-                        shapes = ButtonDefaults.shapes(),
-                    ) {
-                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                        Text(stringResource(R.string.wifi_share_link), modifier = Modifier.padding(start = 8.dp))
+                Button(
+                    onClick = onScanQr,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                    Text(stringResource(R.string.wifi_scan_qr), modifier = Modifier.padding(start = 8.dp))
+                }
+                CopyRow(stringResource(R.string.wifi_network), group.ssid)
+                CopyRow(stringResource(R.string.wifi_password), group.passphrase, monospace = true)
+
+                TextButton(
+                    onClick = { showManual = !showManual },
+                    modifier = Modifier.align(Alignment.Start),
+                ) {
+                    Text(stringResource(R.string.wifi_manual_toggle))
+                    Icon(
+                        if (showManual) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.padding(start = 4.dp).size(18.dp),
+                    )
+                }
+                AnimatedVisibility(visible = showManual) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            stringResource(R.string.wifi_instructions),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val command = "opentether wifi --pair \"${group.pairingUri}\""
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { copyToClipboard(context, "Pairing command", command) },
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(stringResource(R.string.wifi_copy_command), textAlign = TextAlign.Center)
+                            }
+                            OutlinedButton(
+                                onClick = { shareText(context, command) },
+                                shapes = ButtonDefaults.shapes(),
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                                Text(stringResource(R.string.wifi_share_link), modifier = Modifier.padding(start = 8.dp))
+                            }
+                        }
                     }
                 }
                 ProxySection(group, proxyEnabled, proxyRunning, onProxyChange)

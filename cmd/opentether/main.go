@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 	"github.com/krnelpan1c/OpenTether/desktop/adb"
 	"github.com/krnelpan1c/OpenTether/desktop/app"
 	"github.com/krnelpan1c/OpenTether/desktop/config"
+	"github.com/krnelpan1c/OpenTether/desktop/ipc/worker"
 	"github.com/krnelpan1c/OpenTether/desktop/usb"
 )
 
@@ -30,8 +33,9 @@ var version = "dev"
 const usage = `OpenTether desktop client %s
 
 Usage:
+  opentether ui                           open the desktop UI and system tray
   opentether usb   [--serial SERIAL]      share the phone's connection over USB (needs USB debugging)
-  opentether wifi  [--pair LINK]          share it over Wi-Fi Direct (joins the phone's network)
+  opentether wifi  [--qr | --pair LINK]   share it over Wi-Fi Direct (joins the phone's network)
   opentether devices                      list phones visible to adb
   opentether forget                       forget paired phones
   opentether version
@@ -52,6 +56,10 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	var err error
 	switch cmd {
+	case "ui":
+		err = launchUI(args)
+	case "_worker":
+		err = runWorker(args)
 	case "usb":
 		err = runUSB(args)
 	case "wifi":
@@ -149,6 +157,7 @@ func runWifi(args []string) error {
 	var common commonFlags
 	common.register(fs)
 	link := fs.String("pair", "", "pairing link shown by the phone (opentether://pair?...)")
+	showQR := fs.Bool("qr", false, "generate a QR code for the phone to scan (pair a new phone)")
 	noJoin := fs.Bool("no-join", false, "don't join the phone's Wi-Fi network automatically")
 	_ = fs.Parse(args)
 
@@ -165,15 +174,62 @@ func runWifi(args []string) error {
 		if err := store.SetWifi(p); err != nil {
 			return err
 		}
-	case store.Wifi() != nil:
-		p = *store.Wifi()
+	case *showQR || store.Wifi() == nil:
+		inv := pairing.NewInvite(app.Hostname())
+		art, err := pairing.RenderTerminal(inv.URI())
+		if err != nil {
+			return err
+		}
+		fmt.Println("Scan this QR code in OpenTether on your Android phone (Wi-Fi Direct → Scan computer QR):")
+		fmt.Println()
+		fmt.Print(art)
+		fmt.Printf("Network: %s   Waiting for phone to scan...\n\n", inv.SSID)
+		p = inv.ToPairing("", "", "")
 	default:
-		return errors.New("no phone paired yet: run `opentether wifi --pair \"<link from the phone>\"`")
+		p = *store.Wifi()
 	}
 	if p.SSID != "" && *noJoin {
 		fmt.Printf("Join the Wi-Fi network %q (password %q) if you have not already.\n", p.SSID, p.Passphrase)
 	}
 	return run(&app.WifiLink{Pairing: p, AutoJoin: !*noJoin, Log: common.logger()}, store, common)
+}
+
+func runWorker(args []string) error {
+	fs := flag.NewFlagSet("_worker", flag.ExitOnError)
+	handoff := fs.String("handoff", "", "path to IPC handoff file")
+	_ = fs.Parse(args)
+	if *handoff == "" {
+		return errors.New("missing --handoff")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return worker.Run(ctx, *handoff)
+}
+
+func launchUI(args []string) error {
+	name := "opentether-ui"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	var uiExe string
+	if self, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(self); err == nil {
+			self = resolved
+		}
+		cand := filepath.Join(filepath.Dir(self), name)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			uiExe = cand
+		}
+	}
+	if uiExe == "" {
+		var err error
+		uiExe, err = exec.LookPath(name)
+		if err != nil {
+			return fmt.Errorf("could not find %s next to opentether or in PATH", name)
+		}
+	}
+	cmd := exec.Command(uiExe, args...)
+	return cmd.Start()
 }
 
 func run(link app.Link, store *config.Store, common commonFlags) error {
